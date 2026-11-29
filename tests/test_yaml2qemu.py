@@ -440,6 +440,134 @@ def test_tap_network():
     ]
 
 
+def test_network_guest_address_becomes_kernel_ip():
+    cfg = {
+        "kernel": {"image": "bzImage", "cmdline": "console=ttyS0 net.ifnames=0"},
+        "networks": [
+            {
+                "type": "tap",
+                "ifname": "tap0",
+                "guest": {
+                    "address": "192.168.100.11",
+                    "netmask": "255.255.255.0",
+                    "gateway": "192.168.100.10",
+                },
+            }
+        ],
+    }
+    assert options(cfg) == [
+        "-kernel",
+        "bzImage",
+        "-append",
+        "console=ttyS0 net.ifnames=0 "
+        "ip=192.168.100.11::192.168.100.10:255.255.255.0::eth0:off",
+        "-netdev",
+        "tap,id=net0,ifname=tap0",
+        "-device",
+        "virtio-net-pci,netdev=net0",
+    ]
+
+
+def test_network_guest_options():
+    cfg = {
+        "kernel": {"image": "bzImage"},
+        "networks": [
+            {
+                "type": "tap",
+                "guest": {
+                    "address": "10.0.0.5",
+                    "netmask": "255.255.255.0",
+                    "device": "ens3",
+                    "hostname": "vm",
+                    "dns": ["1.1.1.1", "8.8.8.8"],
+                },
+            }
+        ],
+    }
+    assert options(cfg) == [
+        "-kernel",
+        "bzImage",
+        "-append",
+        "ip=10.0.0.5:::255.255.255.0:vm:ens3:off:1.1.1.1:8.8.8.8",
+        "-netdev",
+        "tap,id=net0",
+        "-device",
+        "virtio-net-pci,netdev=net0",
+    ]
+
+
+def test_network_guest_requires_netmask():
+    cfg = {"kernel": {"image": "bzImage"}, "networks": [{"guest": {"address": "10.0.0.5"}}]}
+    with pytest.raises(
+        yaml2qemu.ConfigError, match=r"networks\[0\].guest: 'netmask' is required"
+    ):
+        build(cfg)
+
+
+def test_network_guest_rejects_address_prefix():
+    cfg = {
+        "kernel": {"image": "bzImage"},
+        "networks": [
+            {"guest": {"address": "10.0.0.5/24", "netmask": "255.255.255.0"}}
+        ],
+    }
+    with pytest.raises(
+        yaml2qemu.ConfigError, match=r"networks\[0\].guest.address must not include a prefix"
+    ):
+        build(cfg)
+
+
+def test_network_guest_requires_address():
+    cfg = {"kernel": {"image": "bzImage"}, "networks": [{"guest": {}}]}
+    with pytest.raises(
+        yaml2qemu.ConfigError, match=r"networks\[0\].guest: 'address' is required"
+    ):
+        build(cfg)
+
+
+def test_network_guest_invalid_address():
+    cfg = {
+        "kernel": {"image": "bzImage"},
+        "networks": [{"guest": {"address": "not-an-ip", "netmask": "255.255.255.0"}}],
+    }
+    with pytest.raises(
+        yaml2qemu.ConfigError, match=r"networks\[0\].guest.address"
+    ):
+        build(cfg)
+
+
+def test_network_guest_ipv6_rejected():
+    cfg = {
+        "kernel": {"image": "bzImage"},
+        "networks": [{"guest": {"address": "fd00::1", "netmask": "255.255.255.0"}}],
+    }
+    with pytest.raises(
+        yaml2qemu.ConfigError, match=r"only IPv4 is supported"
+    ):
+        build(cfg)
+
+
+def test_network_guest_unknown_key():
+    cfg = {
+        "kernel": {"image": "bzImage"},
+        "networks": [
+            {"guest": {"address": "10.0.0.5", "netmask": "255.255.255.0", "nope": 1}}
+        ],
+    }
+    with pytest.raises(
+        yaml2qemu.ConfigError, match=r"networks\[0\].guest: unknown key\(s\): nope"
+    ):
+        build(cfg)
+
+
+def test_network_guest_requires_kernel_section():
+    cfg = {"networks": [{"guest": {"address": "10.0.0.5", "netmask": "255.255.255.0"}}]}
+    with pytest.raises(
+        yaml2qemu.ConfigError, match="guest addressing requires a kernel section"
+    ):
+        build(cfg)
+
+
 def test_bridge_network():
     cfg = {"networks": [{"type": "bridge", "br": "br0"}]}
     assert options(cfg) == [

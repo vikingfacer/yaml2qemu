@@ -41,6 +41,11 @@ networks:
     ifname: tap0
     script: false
     downscript: false
+    guest:
+      address: 192.168.100.11
+      netmask: 255.255.255.0
+      gateway: 192.168.100.10
+      device: eth0
 
 display: none
 serial: mon:stdio
@@ -151,7 +156,39 @@ Common keys:
 | `id`           | string | `net<index>`       | Netdev identifier. |
 | `model`        | string | `virtio-net-pci`   | NIC model; `none` omits `-device`. |
 | `mac`          | string | *(none)*           | MAC address. |
+| `guest`        | mapping| *(none)*           | Guest IPv4 addressing; see below. |
 | `device_extra` | list   | `[]`               | Extra `-device` options. |
+
+### `guest`
+
+Optional guest IPv4 configuration. It is translated into the kernel
+`ip=` parameter appended to `kernel.cmdline`, which requires a kernel with
+`CONFIG_IP_PNP` enabled (as the Yocto `qemux86-64` kernel has). A `kernel`
+section must be present.
+
+```yaml
+networks:
+  - type: tap
+    ifname: tap0
+    guest:
+      address: 192.168.100.11
+      netmask: 255.255.255.0
+      gateway: 192.168.100.10
+      device: eth0
+```
+
+| Key        | Type        | Default  | Description |
+|------------|-------------|----------|-------------|
+| `address`  | string      | —        | Guest IPv4 address, without a prefix. |
+| `netmask`  | string      | —        | Subnet mask, e.g. `255.255.255.0`. Required. |
+| `gateway`  | string      | *(none)* | Default gateway. |
+| `device`   | string      | `eth0`   | Guest interface name. |
+| `hostname` | string      | *(none)* | Guest hostname. |
+| `dns`      | list/string | `[]`     | DNS server(s). |
+
+For example, the entry above appends
+`ip=192.168.100.11::192.168.100.10:255.255.255.0::eth0:off` to the kernel
+command line.
 
 ### `type: user`
 

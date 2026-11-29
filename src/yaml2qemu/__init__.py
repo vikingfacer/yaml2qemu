@@ -9,6 +9,7 @@ configuration without running QEMU.
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import shlex
 import subprocess
 import sys
@@ -81,7 +82,9 @@ DISK_KEYS = {
     "extra",
 }
 
-NETWORK_KEYS = {"type", "id", "model", "mac", "device_extra"}
+NETWORK_KEYS = {"type", "id", "model", "mac", "guest", "device_extra"}
+
+NETWORK_GUEST_KEYS = {"address", "gateway", "netmask", "device", "hostname", "dns"}
 
 NETWORK_TYPE_KEYS = {
     "user": {
@@ -242,14 +245,24 @@ def machine_args(cfg: dict) -> list:
 
 def kernel_args(cfg: dict) -> list:
     """Translate the kernel section into QEMU arguments."""
-    kernel = cfg["kernel"]
+    guest_params = guest_ip_params(cfg)
+    kernel = cfg.get("kernel")
     if kernel is None:
+        if guest_params:
+            fail("networks: guest addressing requires a kernel section")
         return []
     if isinstance(kernel, str):
         kernel = {"image": kernel}
 
     kernel = as_mapping(kernel, "kernel")
     check_keys(kernel, KERNEL_KEYS, "kernel")
+
+    values = dict(kernel)
+    if guest_params:
+        cmdline = values.get("cmdline")
+        values["cmdline"] = " ".join(
+            ([scalar(cmdline)] if cmdline else []) + guest_params
+        )
 
     handlers = {
         "image": lambda value: ["-kernel", scalar(value)],
@@ -260,8 +273,8 @@ def kernel_args(cfg: dict) -> list:
 
     args = []
     for key, handler in handlers.items():
-        if kernel.get(key) is not None:
-            args += handler(kernel[key])
+        if values.get(key) is not None:
+            args += handler(values[key])
     return args
 
 
@@ -396,6 +409,77 @@ def network_args(cfg: dict) -> list:
     return args
 
 
+def guest_ip_params(cfg: dict) -> list:
+    """Build kernel ip= parameters from networks that configure guest IPv4."""
+    params = []
+    for index, network in enumerate(as_list(cfg.get("networks"), "networks")):
+        where = f"networks[{index}]"
+        if isinstance(network, str):
+            continue
+        network = as_mapping(network, where)
+        guest = network.get("guest")
+        if guest is None:
+            continue
+
+        guest = as_mapping(guest, f"{where}.guest")
+        check_keys(guest, NETWORK_GUEST_KEYS, f"{where}.guest")
+
+        address = guest.get("address")
+        if not address:
+            fail(f"{where}.guest: 'address' is required")
+        address_text = scalar(address)
+        if "/" in address_text:
+            fail(
+                f"{where}.guest.address must not include a prefix; "
+                "use the 'netmask' field instead"
+            )
+        try:
+            address_ip = ipaddress.ip_address(address_text)
+        except ValueError as error:
+            fail(f"{where}.guest.address: {error}")
+        if address_ip.version != 4:
+            fail(f"{where}.guest.address: only IPv4 is supported")
+
+        netmask = guest.get("netmask")
+        if netmask is None:
+            fail(f"{where}.guest: 'netmask' is required")
+        try:
+            mask_ip = ipaddress.ip_address(scalar(netmask))
+        except ValueError as error:
+            fail(f"{where}.guest.netmask: {error}")
+        if mask_ip.version != 4:
+            fail(f"{where}.guest.netmask: only IPv4 is supported")
+
+        gateway = guest.get("gateway")
+        if gateway is not None:
+            try:
+                gateway = str(ipaddress.ip_address(scalar(gateway)))
+            except ValueError as error:
+                fail(f"{where}.guest.gateway: {error}")
+
+        dns = []
+        for server in as_list(guest.get("dns"), f"{where}.guest.dns"):
+            try:
+                dns.append(str(ipaddress.ip_address(scalar(server))))
+            except ValueError as error:
+                fail(f"{where}.guest.dns: {error}")
+
+        parts = [
+            str(address_ip),
+            "",
+            gateway or "",
+            str(mask_ip),
+            scalar(guest.get("hostname", "")),
+            scalar(guest.get("device", "eth0")),
+            "off",
+        ]
+        param = "ip=" + ":".join(parts)
+        if dns:
+            param += ":" + ":".join(dns)
+        params.append(param)
+    return params
+
+
 def console_args(cfg: dict) -> list:
     """Translate display/serial/monitor settings into QEMU arguments."""
     def option(flag, when_true, when_false):
@@ -495,6 +579,8 @@ def build_command(cfg: dict) -> list:
         if key in cfg:
             command_args(cfg[key], key)
 
+    guest_params = guest_ip_params(cfg)
+
     sections = [
         ({"machine"}, machine_args),
         ({"kernel"}, kernel_args),
@@ -506,7 +592,7 @@ def build_command(cfg: dict) -> list:
 
     command = [select_binary(cfg)]
     for keys, section in sections:
-        if keys & cfg.keys():
+        if keys & cfg.keys() or (section is kernel_args and guest_params):
             command += section(cfg)
     return command
 
